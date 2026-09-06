@@ -461,6 +461,62 @@ try {
     check("a second logout closes nothing", (await revokeSessionsFor(UID)) === 0);
   }
 
+  console.log("\n15 · a 500 from Drupal says what actually broke");
+  {
+    const sessionId = await freshSession();
+    const facts = await loadFacts(sessionId);
+    facts.business.name = "EXPLODE Fried Chicken";
+    await saveFacts(sessionId, facts);
+
+    const tools = buildTools({ sessionId, uid: UID, appId: null });
+    const result = parse(await call(tools, "assemble_app", {}));
+    const text = JSON.stringify(result);
+
+    check("reports rather than throws", /fail/i.test(text), text.slice(0, 100));
+    // The whole point: the class and message travel with the failure, so
+    // nobody has to get onto the Drupal box to learn what went wrong.
+    check("carries the exception class", /TypeError/.test(text));
+    check("carries the message", /Unsupported operand types/.test(text));
+    check("still carries the ref for the log", /287e2c3f/.test(text));
+  }
+
+  console.log("\n16 · a failure that repeats stops being offered as a retry");
+  {
+    const sessionId = await freshSession();
+    const facts = await loadFacts(sessionId);
+    facts.business.name = "EXPLODE Fried Chicken";
+    await saveFacts(sessionId, facts);
+
+    const tools = buildTools({ sessionId, uid: UID, appId: null });
+    const seen: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < 3; i += 1) {
+      seen.push(parse(await call(tools, "assemble_app", {})));
+    }
+
+    check("counts the first as attempt 1", seen[0]?.["attempts"] === 1, String(seen[0]?.["attempts"]));
+    check("still offers a retry early", /try again/i.test(String(seen[0]?.["next"] ?? "")));
+    check("counts the third as attempt 3", seen[2]?.["attempts"] === 3, String(seen[2]?.["attempts"]));
+
+    const last = String(seen[2]?.["next"] ?? "");
+    check("stops offering a retry", /must NOT offer it/i.test(last));
+    check("says it is Mobstep's fault to fix", /fault on Mobstep's side/i.test(last));
+    check("promises nothing about timing", !/soon|shortly|shall be fixed/i.test(last));
+    check(
+      "the card says how many times",
+      /3 attempts, same error/.test(JSON.stringify(seen[2]?.["card"])),
+      JSON.stringify(seen[2]?.["card"]).slice(0, 120),
+    );
+
+    // A different error is a different problem: the count must restart, or one
+    // unrelated blip would suppress the retry offer for a fault that would
+    // have cleared on its own.
+    const other = await loadFacts(sessionId);
+    other.business.name = "EXPLODE OTHER Chicken";
+    await saveFacts(sessionId, other);
+    const restarted = parse(await call(tools, "assemble_app", {}));
+    check("a different failure restarts the count", restarted["attempts"] === 1, String(restarted["attempts"]));
+  }
+
   console.log(
     failures === 0
       ? "\nall recovery paths hold\n"

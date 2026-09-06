@@ -42,7 +42,7 @@ function model() {
   return new ChatVertexAI({
     model: env.vertex.chatModel,
     location: env.vertex.location,
-    temperature: 0.4,
+    temperature: env.vertex.temperature,
     // 2048 was too small, and the way it failed was invisible. A tool call
     // carrying a real menu — 93 items on the Rosto sheet — is several thousand
     // output tokens on its own, and when the budget ran out mid-call Gemini

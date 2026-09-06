@@ -109,12 +109,17 @@ async function call<T>(
   }
 
   if (!response.ok) {
-    const body = parsed as { error?: string; ref?: string };
+    const body = parsed as { error?: string; detail?: string; ref?: string };
     const error = body.error ?? response.statusText;
-    // Carry the reference through. A bare "internal error" ends the trail for
-    // whoever is on support; with the ref they grep the Drupal log once.
+    // `detail` is the exception class and message. Without it "internal error"
+    // ended the trail until someone could get onto the Drupal box, and the ref
+    // alone only told you where to look, not what for.
+    const detail = body.detail ? `: ${body.detail}` : "";
     const ref = body.ref ? ` [ref ${body.ref}]` : "";
-    throw new DrupalError(`${method} ${path} failed: ${error}${ref}`, response.status);
+    throw new DrupalError(
+      `${method} ${path} failed: ${error}${detail}${ref}`,
+      response.status,
+    );
   }
 
   return parsed as T;

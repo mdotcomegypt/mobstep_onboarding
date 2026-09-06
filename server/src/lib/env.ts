@@ -71,5 +71,14 @@ export const env = {
     chatModel: optional("MODEL_CHAT", "gemini-2.5-flash"),
     reasonModel: optional("MODEL_REASON", "gemini-2.5-pro"),
     imageModel: optional("MODEL_IMAGE", "gemini-2.5-flash-image"),
+    /**
+     * How much latitude the conversation gets.
+     *
+     * This was pinned at 0.4, which is a setting for extraction, not for
+     * talking to someone. It reads flat and repetitive over a long
+     * conversation. Tunable without a deploy so it can be moved against real
+     * transcripts rather than argued about.
+     */
+    temperature: Number(process.env["MODEL_TEMPERATURE"] ?? 0.8),
   },
 } as const;

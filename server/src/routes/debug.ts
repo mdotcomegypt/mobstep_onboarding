@@ -11,12 +11,26 @@ import { readTrace } from "../lib/trace.ts";
  * 404s exactly as if it did not exist, so an unconfigured deployment cannot
  * accidentally expose model output.
  */
+/**
+ * Shorter than this and the route behaves as if DEBUG_KEY were unset.
+ *
+ * Not a hash or a rate limit: this is one guessable string standing between
+ * the public and every owner's conversation, and the only useful property is
+ * that it cannot be brute-forced by hand.
+ */
+const MIN_KEY_LENGTH = 24;
+
 export async function debugRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: { key?: string; session?: string; limit?: string; format?: string } }>(
     "/api/debug/log",
     async (request, reply) => {
       const expected = process.env["DEBUG_KEY"];
-      if (!expected) {
+
+      // A key short enough to guess is the same as no key, and this route
+      // serves session traces: business names, scanned menus, model output.
+      // DEBUG_KEY=1 was live in production and `?key=1` returned everything,
+      // so length is enforced here rather than trusted to whoever set it.
+      if (!expected || expected.length < MIN_KEY_LENGTH) {
         return reply.code(404).send({ error: "not found" });
       }
 

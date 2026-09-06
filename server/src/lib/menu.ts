@@ -2,6 +2,7 @@ import { query } from "../db/index.ts";
 import { report } from "./progress.ts";
 import { trace } from "./trace.ts";
 import { loadUpload, type Upload } from "./uploads.ts";
+import { env } from "./env.ts";
 import { generateJson, type InlineImage } from "./vertex.ts";
 import type { CatalogCategory } from "../graph/state.ts";
 
@@ -164,7 +165,9 @@ async function tidySections(
       "",
       JSON.stringify(summary, null, 1),
     ].join("\n"),
-    { timeoutMs: 60_000 },
+    // Judging which sections duplicate each other is the call flash got
+    // wrong when it proposed collapsing nine sections into four.
+    { model: env.vertex.reasonModel, timeoutMs: 60_000 },
   );
 
   const keep = plan.keep ?? [];
@@ -298,6 +301,10 @@ export async function scanMenu(
   });
 
   const extracted = await generateJson<Extraction>(PROMPT, {
+    // Reading a photographed menu -- angled, bilingual, prices in a column
+    // that does not line up -- is the hardest reasoning in the flow, and the
+    // thing an owner judges the whole product by. It gets the reasoning model.
+    model: env.vertex.reasonModel,
     images,
     // A long menu is genuinely long. 93 items came to roughly 6k tokens, and
     // the failure mode of being a little too small is total, not partial.

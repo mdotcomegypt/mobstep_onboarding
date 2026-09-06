@@ -280,6 +280,22 @@ export async function startDrupalMock(options: {
       return reply.code(400).send({ error: `Theme ${String(theme)} is not a template.` });
     }
 
+    // The 500 shape the real handler returns for an uncaught Throwable. The
+    // name is the switch so a test can ask for it without a flag on the mock.
+    if (String(body["name"]).includes("EXPLODE")) {
+      // Two distinct faults, so a test can tell "the same thing keeps failing"
+      // apart from "something else failed this time".
+      const second = String(body["name"]).includes("OTHER");
+      return reply.code(500).send({
+        error: "internal error",
+        detail: second
+          ? "PDOException: SQLSTATE[23000]: Integrity constraint violation"
+          : "TypeError: Unsupported operand types: string + int",
+        ref: second ? "9a1b2c3d" : "287e2c3f",
+        hint: `Search the Drupal log for [${second ? "9a1b2c3d" : "287e2c3f"}].`,
+      });
+    }
+
     const id = nextAppId++;
     state.apps.set(id, body);
     return { application_id: id, package: pkg };

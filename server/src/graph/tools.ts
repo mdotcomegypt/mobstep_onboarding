@@ -1182,21 +1182,43 @@ export function buildTools(ctx: ToolContext) {
       });
 
       if (result.fatal) {
-        trace("assemble.failed", { message: result.fatal.slice(0, 400) }, { sessionId: ctx.sessionId });
+        const attempts = result.fatalAttempts ?? 1;
+        // Three identical failures is not bad luck, and a fourth "shall we try
+        // again?" is not help. Offering a retry that has never worked wastes
+        // the owner's evening and hides a real outage behind a polite loop.
+        const exhausted = attempts >= 3;
+
+        trace(
+          "assemble.failed",
+          { message: result.fatal.slice(0, 400), attempts, exhausted },
+          { sessionId: ctx.sessionId },
+        );
         return JSON.stringify({
           card: {
             kind: "progress",
-            label: "Could not create the app",
+            label: exhausted
+              ? `Could not create the app — ${attempts} attempts, same error`
+              : "Could not create the app",
             status: "failed",
             log: result.fatal.replace(/\s+/g, " ").slice(0, 500),
           } satisfies Card,
           failed: true,
-          next:
-            "The failure is on screen with its real message. Say in one line what " +
-            "did not work, in their terms. Nothing was lost — everything collected " +
-            "is still saved. Ask whether to try again and WAIT for their answer. " +
-            "Do NOT say you are looking into it, investigating, or fixing it — " +
-            "nothing runs after your turn ends.",
+          attempts,
+          next: exhausted
+            ? "This has now failed " +
+              attempts +
+              " times in a row with the SAME error, so trying again will not " +
+              "help and you must NOT offer it. Say plainly that this is a fault " +
+              "on Mobstep's side, that it needs someone there to look at it, and " +
+              "that everything they have given you is saved and waiting — they " +
+              "will not have to do any of it twice. Do not promise it will be " +
+              "fixed by any particular time, and do not say you are investigating: " +
+              "nothing runs after your turn ends."
+            : "The failure is on screen with its real message. Say in one line what " +
+              "did not work, in their terms. Nothing was lost — everything collected " +
+              "is still saved. Ask whether to try again and WAIT for their answer. " +
+              "Do NOT say you are looking into it, investigating, or fixing it — " +
+              "nothing runs after your turn ends.",
         });
       }
 

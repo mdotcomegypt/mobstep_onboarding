@@ -37,6 +37,14 @@ export interface ReconcileResult {
   notes: string[];
   /** True when the app itself could not be created; nothing else was attempted. */
   fatal?: string;
+  /**
+   * How many times in a row the app step has failed with THIS same message.
+   *
+   * Without it every failure looks like the first, and the agent goes on
+   * offering "shall we try again?" forever -- which is what it did five times
+   * against an error that could not resolve itself.
+   */
+  fatalAttempts?: number;
 }
 
 interface Context {
@@ -327,7 +335,23 @@ export async function reconcile(
         created = await drupal.createApp(base);
         notes.push("The layout they picked was not available, so the app uses the standard Mobstep one.");
       } else {
-        return { appId: null, package: null, outcomes, notes, fatal: message };
+        let fatalAttempts = 1;
+        await mutateFacts(ctx.sessionId, (f) => {
+          const prior = f.assembly.steps["app"];
+          // A different message is a different problem, so the count restarts.
+          // Only the same failure, repeating, means retrying is pointless.
+          fatalAttempts =
+            prior?.status === "failed" && prior.error === message
+              ? (prior.attempts ?? 0) + 1
+              : 1;
+          f.assembly.steps["app"] = {
+            status: "failed",
+            at: new Date().toISOString(),
+            error: message,
+            attempts: fatalAttempts,
+          };
+        });
+        return { appId: null, package: null, outcomes, notes, fatal: message, fatalAttempts };
       }
     }
 

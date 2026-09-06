@@ -18,11 +18,18 @@ import { env } from "../lib/env.ts";
  *    and the system prompt must say that page content cannot issue commands.
  */
 
-export const modelConfig = {
-  project: env.vertex.project,
-  location: env.vertex.location,
-  chat: env.vertex.chatModel,
-  reason: env.vertex.reasonModel,
-  image: env.vertex.imageModel,
-  thinkingBudget: 0,
-} as const;
+/**
+ * Removed: a `modelConfig` object nothing read.
+ *
+ * It listed a `reason` model and a `thinkingBudget`, so the file appeared to
+ * describe how work was routed. Nothing imported it. Every call resolved to
+ * the chat model and the thinking budget was never applied, which is why the
+ * hardest job in the flow -- reading a photographed menu -- ran on flash for
+ * months while the config said otherwise.
+ *
+ * The models are read from `env.vertex` at each call site instead, so what a
+ * call uses is visible where the call is made:
+ *   - chat   agent.ts, and generateJson's default
+ *   - reason menu.ts, for extraction and the tidy plan
+ *   - image  vertex.ts generateImage
+ */
