@@ -98,11 +98,106 @@ export function hasRenderableContent(message: BaseMessage): boolean {
   return false;
 }
 
+/**
+ * How many `parts` this message's content will serialize to.
+ *
+ * Mirrors @langchain/google-common's `messageContentToParts`, and the detail
+ * that matters is the one that is easy to miss: `messageContentText` returns
+ * `null` for an empty string and the null is filtered out, so an assistant
+ * message with `content: ""` and one tool call is ONE part, not two.
+ */
+function contentPartCount(content: unknown): number {
+  if (typeof content === "string") return content.length > 0 ? 1 : 0;
+  if (!Array.isArray(content)) return 0;
+
+  return content.filter((part) => {
+    if (typeof part === "string") return part.length > 0;
+    const typed = part as { type?: string; text?: string };
+    if (typed.type === "text") return (typed.text ?? "").length > 0;
+    return typed.type !== undefined;
+  }).length;
+}
+
+/**
+ * Re-aligns thought signatures so Gemini 3 accepts the history back.
+ *
+ * Gemini 3 cannot be asked not to think — `thinkingBudget: 0` is accepted and
+ * ignored, the minimum level is "low" — so every function call it makes carries
+ * a `thoughtSignature`, and the API REQUIRES that signature to be echoed on the
+ * matching `functionCall` part of every later request. Omit it and the whole
+ * request is rejected:
+ *
+ *   400 Function call is missing a thought_signature in functionCall parts.
+ *
+ * LangChain stores those signatures in `additional_kwargs.signatures` and
+ * re-attaches them positionally, but only under an all-or-nothing guard:
+ *
+ *   if (signatures.length === parts.length) { ...attach... }
+ *
+ * One length check for the entire array. And the lengths routinely disagree,
+ * because the route streams: `signatures` gets one entry per streamed CHUNK,
+ * while the rebuilt request has one text part plus one part per tool call. A
+ * reply that writes a sentence AND calls a tool — which the system prompt asks
+ * for on every turn — came back from a real conversation as two parts against
+ * five signatures. So the guard fails, every signature is dropped, and the next
+ * model call in the same turn is rejected.
+ *
+ * It stayed invisible on Gemini 2.5 for the same reason it is fatal now: with
+ * thinking off, every signature in that array is the empty string, so losing
+ * them costs nothing. Nothing about the mismatch changed — only the model did.
+ *
+ * Upgrading does not help: the guard is byte-for-byte identical in the current
+ * release. So the array is rebuilt here to the length the serializer will
+ * compute, with the real signatures moved onto the tail — where the tool parts
+ * are, since `parts` is `[...content, ...toolCalls]` and it is the function
+ * call that has to carry one. With no tool calls the tail is the text part,
+ * which is also where a plain reply's signature belongs.
+ *
+ * Done on the way IN rather than before checkpointing, deliberately. It repairs
+ * conversations that are ALREADY broken — a thread that has hit this cannot be
+ * retried out of it, because the offending message is checkpointed and every
+ * later request rebuilds it identically — and it leaves the stored history
+ * untouched, so a wrong guess here cannot corrupt anything.
+ */
+export function alignThoughtSignatures(message: BaseMessage): BaseMessage {
+  const kwargs = (message as { additional_kwargs?: { signatures?: unknown } }).additional_kwargs;
+  const signatures = kwargs?.signatures;
+  if (!Array.isArray(signatures) || signatures.length === 0) return message;
+
+  const real = signatures.filter((s): s is string => typeof s === "string" && s.length > 0);
+  // Nothing to preserve. This is every Gemini 2.5 message ever checkpointed:
+  // the array is all empty strings, and a mismatch costs exactly nothing.
+  if (real.length === 0) return message;
+
+  const toolCalls = (message as { tool_calls?: unknown[] }).tool_calls ?? [];
+  const target = contentPartCount(message.content) + toolCalls.length;
+
+  if (signatures.length === target) return message;
+
+  // More signatures than there are parts to hang them on. Guessing which to
+  // drop risks putting a signature on the wrong call, which is a subtler
+  // failure than the 400 — so leave it alone and let it be diagnosable.
+  if (real.length > target || target === 0) {
+    trace("history.signatures_unalignable", { signatures: signatures.length, parts: target, real: real.length });
+    return message;
+  }
+
+  const aligned = Array.from({ length: target }, (_, i) =>
+    i >= target - real.length ? (real[i - (target - real.length)] as string) : "",
+  );
+
+  const patched = Object.create(Object.getPrototypeOf(message)) as BaseMessage;
+  Object.assign(patched, message, {
+    additional_kwargs: { ...kwargs, signatures: aligned },
+  });
+  return patched;
+}
+
 export function sanitizeHistory(
   messages: BaseMessage[],
   ctx: { sessionId: number },
 ): BaseMessage[] {
-  const kept = stripOldImages(messages).filter(hasRenderableContent);
+  const kept = stripOldImages(messages).filter(hasRenderableContent).map(alignThoughtSignatures);
   const dropped = messages.length - kept.length;
   if (dropped > 0) {
     // Worth seeing: it means empty messages are still being written somewhere,

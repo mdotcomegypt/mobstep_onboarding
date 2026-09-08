@@ -10,7 +10,12 @@ import assert from "node:assert/strict";
 import { before, describe, it } from "node:test";
 import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 
-import { hasRenderableContent, sanitizeHistory, stripOldImages } from "../src/lib/messages.ts";
+import {
+  alignThoughtSignatures,
+  hasRenderableContent,
+  sanitizeHistory,
+  stripOldImages,
+} from "../src/lib/messages.ts";
 import { eachWithProgress, withProgress } from "../src/lib/progress.ts";
 import {
   alternateUrl,
@@ -687,5 +692,115 @@ describe("usablePalettes — what a logo reading is allowed to become", () => {
   it("returns nothing at all for a non-array", () => {
     assert.deepEqual(usablePalettes({ brand: "#c81e2d" }), []);
     assert.deepEqual(usablePalettes(null), []);
+  });
+});
+
+describe("alignThoughtSignatures — Gemini 3 rejects a call with no signature", () => {
+  /**
+   * The production 400, in full:
+   *
+   *   Function call is missing a thought_signature in functionCall parts.
+   *   ... function call `default_api:import_delivery_menu`, position 7.
+   *
+   * Gemini 3 always thinks, so every function call carries a signature that has
+   * to be echoed back. LangChain re-attaches them only when
+   * `signatures.length === parts.length` — one check for the whole array — and
+   * the route streams, so `signatures` counts CHUNKS while the rebuilt request
+   * counts parts. The shapes below are the real ones, read out of the
+   * checkpoint of a live conversation.
+   */
+  const ai = (
+    content: string,
+    toolNames: string[],
+    signatures: string[],
+  ): AIMessage =>
+    new AIMessage({
+      content,
+      tool_calls: toolNames.map((name, i) => ({ name, args: {}, id: `call_${i}` })),
+      additional_kwargs: { signatures },
+    });
+
+  const sigs = (m: AIMessage): string[] =>
+    (m.additional_kwargs as { signatures: string[] }).signatures;
+
+  it("pads a streamed text+tool reply so the signature survives", () => {
+    // Checkpoint row 29: content str(230) + draw_category_icons, five chunks.
+    // parts = 1 text + 1 functionCall = 2, so five signatures are discarded.
+    const aligned = alignThoughtSignatures(
+      ai("Now I'll draw the artwork.", ["draw_category_icons"], ["", "", "", "", "SIG"]),
+    );
+    assert.deepEqual(sigs(aligned as AIMessage), ["", "SIG"]);
+  });
+
+  it("moves the signature onto the function call when it has to rebuild", () => {
+    // parts = 1 text + 1 functionCall, and `parts` is [...content, ...tools],
+    // so the tail is the call — which is the part Gemini requires to carry it.
+    const aligned = alignThoughtSignatures(
+      ai("Pulling that across.", ["import_delivery_menu"], ["", "", "SIG"]),
+    );
+    assert.deepEqual(sigs(aligned as AIMessage), ["", "SIG"]);
+  });
+
+  it("does not second-guess a response that already round-trips", () => {
+    // Lengths agree, so LangChain will reproduce the response exactly as it
+    // arrived. Whatever position the signature came back on is the position
+    // Gemini put it on, and "correcting" it would break a working request.
+    const message = ai("Pulling that across.", ["import_delivery_menu"], ["SIG", ""]);
+    assert.equal(alignThoughtSignatures(message), message);
+  });
+
+  it("counts empty content as zero parts, not one", () => {
+    // messageContentText returns null for "" and the null is filtered out, so
+    // a bare tool call is ONE part. Getting this wrong is a silent 400.
+    const aligned = alignThoughtSignatures(ai("", ["set_catalog"], ["", "SIG"]));
+    assert.deepEqual(sigs(aligned as AIMessage), ["SIG"]);
+  });
+
+  it("handles a reply that makes two calls at once", () => {
+    const aligned = alignThoughtSignatures(
+      ai("Doing both.", ["draw_placeholder", "draw_item_photos"], ["", "A", "", "B"]),
+    );
+    assert.deepEqual(sigs(aligned as AIMessage), ["", "A", "B"]);
+  });
+
+  it("leaves an already-aligned message untouched", () => {
+    const message = ai("Pulling that across.", ["import_delivery_menu"], ["", "SIG"]);
+    assert.equal(alignThoughtSignatures(message), message, "same object, no clone");
+  });
+
+  it("leaves every Gemini 2.5 message alone", () => {
+    // Thinking off means every signature is "". The mismatch is real and has
+    // always been there; it costs nothing, so nothing is rewritten.
+    const message = ai("Read 93 items.", [], ["", "", "", ""]);
+    assert.equal(alignThoughtSignatures(message), message);
+  });
+
+  it("refuses to guess when there are more signatures than parts", () => {
+    // Putting a signature on the wrong call is a subtler failure than the 400.
+    const message = ai("", ["set_catalog"], ["A", "B", "C"]);
+    assert.equal(alignThoughtSignatures(message), message);
+  });
+
+  it("never mutates the checkpointed message", () => {
+    const message = ai("Pulling that across.", ["import_delivery_menu"], ["", "", "SIG"]);
+    alignThoughtSignatures(message);
+    assert.deepEqual(sigs(message), ["", "", "SIG"], "original is untouched");
+  });
+
+  it("keeps the tool calls and content intact through the rewrite", () => {
+    const aligned = alignThoughtSignatures(
+      ai("Pulling that across.", ["import_delivery_menu"], ["", "", "SIG"]),
+    ) as AIMessage;
+    assert.equal(aligned.content, "Pulling that across.");
+    assert.deepEqual(aligned.tool_calls?.map((c) => c.name), ["import_delivery_menu"]);
+    assert.equal(aligned.getType(), "ai");
+  });
+
+  it("is applied by sanitizeHistory, so a poisoned thread recovers", () => {
+    const [out] = sanitizeHistory(
+      [ai("Pulling that across.", ["import_delivery_menu"], ["", "", "", "SIG"])],
+      { sessionId: 1 },
+    );
+    assert.deepEqual(sigs(out as AIMessage), ["", "SIG"]);
   });
 });
