@@ -28,6 +28,16 @@ import { buildTools, type ToolContext } from "./tools.ts";
  * a checkpoint).
  */
 
+/**
+ * The ceiling on one turn's output, thinking included.
+ *
+ * Named because the empty-reply trace reports it: a reasoning count that has
+ * landed exactly on this number is the difference between "the model had
+ * nothing to say" and "the model was cut off before it could say it", and
+ * those two look identical from the owner's side.
+ */
+const MAX_OUTPUT_TOKENS = 32_768;
+
 let checkpointer: PostgresSaver | null = null;
 
 export async function getCheckpointer(): Promise<PostgresSaver> {
@@ -51,7 +61,16 @@ function model() {
     // pointing at the cause. Menu extraction has since moved to its own call
     // (lib/menu.ts) with its own budget, but the headroom stays: a turn that
     // sets a catalog, names branches and answers a question is not small.
-    maxOutputTokens: 8192,
+    //
+    // Raised again for Gemini 3, which brought the same failure back for a new
+    // reason. `thinkingBudget: 0` below genuinely disabled thinking on 2.5; on
+    // 3.x it is accepted and IGNORED — the floor is "low" — so reasoning tokens
+    // now come out of this same allowance before a single word of the reply is
+    // written. 8192 shared between thinking and answering is what 2048 was
+    // before it: enough most of the time, and catastrophic rather than degraded
+    // when it is not. This is a ceiling, not a target — nothing spends it that
+    // does not need it, and the cost of it being too low is a whole dead turn.
+    maxOutputTokens: MAX_OUTPUT_TOKENS,
 
     // Own the retry policy rather than inheriting LangChain's default of six
     // attempts with exponential backoff. Vertex 429s under bursty load, and
@@ -76,6 +95,11 @@ function model() {
     // tokens come out of the SAME maxOutputTokens budget as the reply — a
     // heavy turn can spend the whole cap thinking and return an empty
     // candidate. Verified to bind: this maps to maxReasoningTokens=0.
+    //
+    // Kept for 2.5, but do not read it as a guarantee: Gemini 3 has no "off",
+    // so on 3.x this is a no-op and thinking is always billed against
+    // maxOutputTokens above. That is why the ceiling, not this line, is what
+    // protects the turn.
     ...(({ thinkingBudget: 0 }) as Record<string, unknown>),
   });
 }
@@ -111,9 +135,34 @@ export async function buildGraph(ctx: ToolContext) {
     // later turn in that conversation until the read-side filter was added.
     // Filtering here means it never reaches the checkpoint at all.
     if (!hasRenderableContent(reply)) {
-      trace("model.empty", { note: "model returned nothing; not checkpointed" }, {
-        sessionId: ctx.sessionId,
-      });
+      // Say WHY, or this is unfixable from the outside.
+      //
+      // "The model returned nothing" was true and useless: it is the same line
+      // whether the answer was cut off, refused on safety, or genuinely empty.
+      // `finishReason` separates those, and `reasoning` is the one number that
+      // settles the common case — thinking tokens are billed against
+      // maxOutputTokens, so a reasoning count up against the ceiling means the
+      // turn was truncated mid-thought and the ceiling is what to change.
+      const meta = reply as {
+        response_metadata?: { finishReason?: unknown };
+        usage_metadata?: {
+          input_tokens?: number;
+          output_tokens?: number;
+          output_token_details?: { reasoning?: number };
+        };
+      };
+      trace(
+        "model.empty",
+        {
+          finishReason: meta.response_metadata?.finishReason ?? null,
+          inputTokens: meta.usage_metadata?.input_tokens ?? null,
+          outputTokens: meta.usage_metadata?.output_tokens ?? null,
+          reasoningTokens: meta.usage_metadata?.output_token_details?.reasoning ?? null,
+          ceiling: MAX_OUTPUT_TOKENS,
+          model: env.vertex.chatModel,
+        },
+        { sessionId: ctx.sessionId },
+      );
       return { messages: [] };
     }
 
