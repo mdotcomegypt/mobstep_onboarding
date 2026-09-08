@@ -3,6 +3,7 @@ import { trace } from "../trace.ts";
 import {
   BROWSER_HEADERS,
   cleanImageUrl,
+  isBotCheck,
   type ScrapedCategory,
   type ScrapedItem,
   type ScrapedVendor,
@@ -149,6 +150,7 @@ export function extractNextData(html: string): NextData {
         "check. A photograph of the menu works just as well.",
     );
   }
+
   try {
     return JSON.parse(match[1]) as NextData;
   } catch {
@@ -237,12 +239,56 @@ export function joinLocales(primary: NextData, secondary: NextData | null): Scra
   return categories;
 }
 
+/**
+ * Told apart from a bad link on purpose.
+ *
+ * These two failures look identical to the owner and need opposite answers. A
+ * 404 is their link — worth re-checking. A bot check is OUR address: the link
+ * is perfect, and asking them to paste it again, or to check it, sends them
+ * chasing something they cannot fix. The page answers fine from a laptop and is
+ * challenged from a datacenter, so this is a property of where the service runs
+ * and not of anything the owner did.
+ */
+export class BlockedError extends Error {}
+
 async function fetchPage(url: string): Promise<string> {
-  const response = await fetch(url, {
-    redirect: "follow",
-    headers: BROWSER_HEADERS,
-    signal: AbortSignal.timeout(20_000),
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      redirect: "follow",
+      headers: BROWSER_HEADERS,
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (error) {
+    // A timeout or DNS failure, which reads as "blocked" to everyone upstream
+    // but is worth naming separately in the trace.
+    const reason = (error as Error).name === "TimeoutError" ? "timeout" : (error as Error).message;
+    trace("scrape.fetch_failed", { host: "hungerstation.com", reason: String(reason).slice(0, 160) });
+    throw new BlockedError(
+      "HungerStation did not respond in time. A photo of the menu is the quicker way in.",
+    );
+  }
+
+  const body = await response.text();
+
+  // Everything an operator needs to tell a block from a broken link, in the
+  // debug log, without the owner's conversation being involved at all.
+  trace("scrape.fetched", {
+    status: response.status,
+    bytes: body.length,
+    cfMitigated: response.headers.get("cf-mitigated"),
+    cfRay: response.headers.get("cf-ray"),
+    server: response.headers.get("server"),
+    hasPayload: body.includes("__NEXT_DATA__"),
   });
+
+  if (isBotCheck(response, body)) {
+    throw new BlockedError(
+      "HungerStation is refusing automated requests from this server, so the menu " +
+        "could not be read. The link is fine — this is on our side. A photo or " +
+        "screenshot of the menu works just as well.",
+    );
+  }
 
   if (!response.ok) {
     throw new Error(
@@ -251,7 +297,7 @@ async function fetchPage(url: string): Promise<string> {
     );
   }
 
-  return response.text();
+  return body;
 }
 
 /**

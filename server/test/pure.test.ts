@@ -23,7 +23,7 @@ import {
   joinLocales,
   parseLink,
 } from "../src/lib/scrape/hungerstation.ts";
-import { cleanImageUrl } from "../src/lib/scrape/shared.ts";
+import { cleanImageUrl, isBotCheck } from "../src/lib/scrape/shared.ts";
 import { decodeEntities } from "../src/lib/site.ts";
 import { slugify } from "../src/lib/slug.ts";
 import { textOf } from "../src/lib/text.ts";
@@ -802,5 +802,38 @@ describe("alignThoughtSignatures — Gemini 3 rejects a call with no signature",
       { sessionId: 1 },
     );
     assert.deepEqual(sigs(out as AIMessage), ["", "SIG"]);
+  });
+});
+
+describe("isBotCheck — a block is not a broken link", () => {
+  /**
+   * The page answers 200 from a laptop and is challenged from a datacenter, so
+   * this failure is a property of where the service runs. It must never be
+   * reported as a bad link: the owner would re-paste a URL that was correct the
+   * first time, and there is nothing they can do to make it work.
+   */
+  const res = (status: number, headers: Record<string, string> = {}): Response =>
+    new Response("", { status, headers });
+
+  it("spots a Cloudflare challenge by its header", () => {
+    assert.equal(isBotCheck(res(403, { "cf-mitigated": "challenge" })), true);
+  });
+
+  it("spots a Cloudflare 403 by the serving edge", () => {
+    assert.equal(isBotCheck(res(403, { server: "cloudflare" })), true);
+  });
+
+  it("spots the interstitial in the body even on a 200", () => {
+    // A challenge is served as a normal 200 page. Parsed as menu data it looks
+    // like a restaurant with no items, which would import an empty catalog.
+    assert.equal(isBotCheck(res(200), "<title>Just a moment...</title>"), true);
+  });
+
+  it("does not call a genuine 404 a block", () => {
+    assert.equal(isBotCheck(res(404, { server: "cloudflare" })), false);
+  });
+
+  it("does not call a real menu page a block", () => {
+    assert.equal(isBotCheck(res(200, { server: "cloudflare" }), "<script id=\"__NEXT_DATA__\">"), false);
   });
 });

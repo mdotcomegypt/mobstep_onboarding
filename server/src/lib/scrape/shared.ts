@@ -110,5 +110,39 @@ export const BROWSER_HEADERS: Record<string, string> = {
   "User-Agent":
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+  "Accept-Language": "en-US,en;q=0.9,ar;q=0.8",
+  // A User-Agent claiming to be Chrome, unaccompanied by anything else Chrome
+  // sends, is a weaker disguise than no disguise at all — the mismatch is
+  // itself the signal. These are the headers a real tab emits on a top-level
+  // navigation, and they cost nothing to send.
+  "sec-ch-ua": '"Chromium";v="131", "Not_A Brand";v="24", "Google Chrome";v="131"',
+  "sec-ch-ua-mobile": "?0",
+  "sec-ch-ua-platform": '"macOS"',
+  "Sec-Fetch-Dest": "document",
+  "Sec-Fetch-Mode": "navigate",
+  "Sec-Fetch-Site": "none",
+  "Sec-Fetch-User": "?1",
+  "Upgrade-Insecure-Requests": "1",
 };
+
+/**
+ * Whether a response is a bot check rather than an answer.
+ *
+ * Worth telling apart from every other failure, because the two need opposite
+ * responses: a 404 means the owner pasted the wrong link and should check it,
+ * while a challenge means the link is fine and OUR address is the problem —
+ * which no amount of re-pasting will fix, and which the owner must not be sent
+ * chasing. `cf-mitigated` is set on a challenge; the interstitial title is the
+ * fallback for the older HTML block page.
+ */
+export function isBotCheck(response: Response, body = ""): boolean {
+  if (response.headers.get("cf-mitigated")) return true;
+  if (response.status === 403 || response.status === 503) {
+    const server = (response.headers.get("server") ?? "").toLowerCase();
+    if (server.includes("cloudflare")) return true;
+  }
+  return /Just a moment|Attention Required|cf-browser-verification|Checking your browser/i.test(
+    body.slice(0, 4000),
+  );
+}
