@@ -75,6 +75,10 @@ function CatalogView({ card, currency }: { card: CatalogCard; currency: string |
   const unit = card.currency ?? currency;
   const total = card.categories.reduce((n, c) => n + c.items.length, 0);
   const withIcons = card.categories.filter((c) => c.iconUrl).length;
+  const bilingual = card.categories.reduce(
+    (n, c) => n + c.items.filter((i) => i.nameSecondary).length,
+    0,
+  );
 
   return (
     <div className="card-block catalog-card">
@@ -83,6 +87,7 @@ function CatalogView({ card, currency }: { card: CatalogCard; currency: string |
         <span className="catalog-meta">
           {card.categories.length} sections · {total} items
           {withIcons > 0 && ` · ${withIcons} icons`}
+          {bilingual > 0 && ` · ${bilingual} bilingual`}
         </span>
       </div>
 
@@ -104,7 +109,14 @@ function CatalogView({ card, currency }: { card: CatalogCard; currency: string |
                     <i className="section-icon-empty" aria-hidden="true" />
                   )}
                 </span>
-                <span className="section-name">{category.name}</span>
+                <span className="section-name">
+                  <span dir="auto">{category.name}</span>
+                  {category.nameSecondary && (
+                    <em className="alt-name" dir="auto">
+                      {category.nameSecondary}
+                    </em>
+                  )}
+                </span>
                 <span className="section-count">{category.items.length}</span>
                 <span className="chev" aria-hidden="true" />
               </button>
@@ -123,7 +135,14 @@ function CatalogView({ card, currency }: { card: CatalogCard; currency: string |
                           />
                         )}
                       </span>
-                      <span className="item-name">{item.name}</span>
+                      <span className="item-name">
+                        <span dir="auto">{item.name}</span>
+                        {item.nameSecondary && (
+                          <em className="alt-name" dir="auto">
+                            {item.nameSecondary}
+                          </em>
+                        )}
+                      </span>
                       <span className="item-price">{money(item.price, unit)}</span>
                     </li>
                   ))}

@@ -21,8 +21,15 @@ export interface CatalogCard {
   placeholderUrl?: string;
   categories: Array<{
     name: string;
+    /** The shop's other language, printed under the first. */
+    nameSecondary?: string;
     iconUrl?: string;
-    items: Array<{ name: string; price?: number; imageUrl?: string }>;
+    items: Array<{
+      name: string;
+      nameSecondary?: string;
+      price?: number;
+      imageUrl?: string;
+    }>;
   }>;
 }
 

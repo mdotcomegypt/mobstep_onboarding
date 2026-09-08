@@ -183,7 +183,17 @@ const STEPS: Step[] = [
     needs: ["app", "branches"],
     digest: (f) =>
       f.catalog.categories.length
-        ? digest(f.catalog.categories.map((c) => ({ name: c.name, items: c.items.length })))
+        ? digest(
+            f.catalog.categories.map((c) => ({
+              name: c.name,
+              // A second language is part of what was pushed, so editing one
+              // has to count as a change — otherwise the digest matches, the
+              // step is skipped, and the app keeps the names it was built with.
+              secondary: c.nameSecondary ?? null,
+              items: c.items.length,
+              bilingual: c.items.filter((i) => i.nameSecondary).length,
+            })),
+          )
         : null,
     run: async (f, appId, ctx) => {
       const known = new Set(f.assembly.categories.map((c) => c.name));
@@ -200,13 +210,22 @@ const STEPS: Step[] = [
 
       const { categories } = await drupal.createCatalog(
         appId,
+        // `name_secondary` / `short_description_secondary` are the second
+        // language, on the SAME entity rather than as a translated copy — that
+        // is how Mobstep models a bilingual catalog, and it is why nothing here
+        // duplicates a category per locale.
         missing.map((category) => ({
           name: category.name,
+          ...(category.nameSecondary ? { name_secondary: category.nameSecondary } : {}),
           ...(category.iconUrl ? { image: category.iconUrl } : {}),
           items: category.items.map((item) => ({
             name: item.name,
+            ...(item.nameSecondary ? { name_secondary: item.nameSecondary } : {}),
             ...(item.price === undefined ? {} : { price: item.price }),
             ...(item.description ? { description: item.description } : {}),
+            ...(item.descriptionSecondary
+              ? { short_description_secondary: item.descriptionSecondary }
+              : {}),
             ...(item.imageUrl ?? placeholder ? { image: item.imageUrl ?? placeholder } : {}),
           })),
         })),

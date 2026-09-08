@@ -33,19 +33,41 @@ export interface BusinessFacts {
   country?: string;
   city?: string;
   currency?: string;
+  /** ISO codes. `languages[0]` is the primary one the app is created in. */
   languages?: string[];
+  /**
+   * The second language a product carries, when the shop is bilingual.
+   *
+   * Mobstep holds both on ONE entity — `name`/`name_secondary` — rather than as
+   * two translated copies, so this is not a locale the app switches into: it is
+   * the other line printed under the first. Which of the two is which is the
+   * owner's call, and `set_menu_languages` is what makes that call stick.
+   */
+  secondaryLanguage?: string;
 }
 
 export interface CatalogItem {
   name: string;
+  /** The same name in the shop's other language; see `BusinessFacts.secondaryLanguage`. */
+  nameSecondary?: string;
   price?: number;
   description?: string;
-  /** A generated photograph, when this item got one. */
+  descriptionSecondary?: string;
+  /** A generated photograph, or one imported with the item. */
   imageUrl?: string;
+  /**
+   * Where an imported photograph came from, before it was mirrored.
+   *
+   * Kept so a re-import can tell "this item already has its own picture" from
+   * "this item has a generated one", and so a broken mirror can be traced back
+   * to the asset it was copied from.
+   */
+  sourceImageUrl?: string;
 }
 
 export interface CatalogCategory {
   name: string;
+  nameSecondary?: string;
   /** A generated icon, in the brand colour. */
   iconUrl?: string;
   items: CatalogItem[];
@@ -53,7 +75,7 @@ export interface CatalogCategory {
 
 export interface CatalogDraft {
   categories: CatalogCategory[];
-  source?: "site" | "upload" | "chat";
+  source?: "site" | "upload" | "chat" | "import";
 }
 
 export interface BranchDraft {
@@ -228,8 +250,14 @@ export type Card =
       placeholderUrl?: string;
       categories: Array<{
         name: string;
+        nameSecondary?: string;
         iconUrl?: string;
-        items: Array<{ name: string; price?: number; imageUrl?: string }>;
+        items: Array<{
+          name: string;
+          nameSecondary?: string;
+          price?: number;
+          imageUrl?: string;
+        }>;
       }>;
     }
   | {

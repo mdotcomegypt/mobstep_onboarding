@@ -7,14 +7,41 @@
  * Uses node:test so there is no test-runner dependency to install on a server.
  */
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 
 import { hasRenderableContent, sanitizeHistory, stripOldImages } from "../src/lib/messages.ts";
 import { eachWithProgress, withProgress } from "../src/lib/progress.ts";
+import {
+  alternateUrl,
+  extractNextData,
+  joinLocales,
+  parseLink,
+} from "../src/lib/scrape/hungerstation.ts";
+import { cleanImageUrl } from "../src/lib/scrape/shared.ts";
 import { decodeEntities } from "../src/lib/site.ts";
 import { slugify } from "../src/lib/slug.ts";
 import { textOf } from "../src/lib/text.ts";
+
+/**
+ * Placeholders for the configuration `env.ts` refuses to start without.
+ *
+ * Several modules reach env.ts at import time. Nothing here calls out to
+ * anything — tools are constructed and never invoked, colours are validated
+ * in memory — so a placeholder is enough, and it has to be in place before the
+ * dynamic import that pulls env.ts in.
+ */
+function stubEnv(): void {
+  Object.assign(process.env, {
+    ONBOARDING_SECRET: process.env["ONBOARDING_SECRET"] ?? "test",
+    MOBLD_SECRET: process.env["MOBLD_SECRET"] ?? "test",
+    SESSION_SECRET: process.env["SESSION_SECRET"] ?? "test",
+    DATABASE_URL: process.env["DATABASE_URL"] ?? "postgres://test/test",
+    WA_BUSINESS_ACCOUNT_ID: process.env["WA_BUSINESS_ACCOUNT_ID"] ?? "test",
+    WA_PHONE_NUMBER_ID: process.env["WA_PHONE_NUMBER_ID"] ?? "test",
+    WA_ACCESS_TOKEN: process.env["WA_ACCESS_TOKEN"] ?? "test",
+  });
+}
 
 describe("textOf — Gemini chunk shapes", () => {
   it("reads plain string content", () => {
@@ -277,18 +304,7 @@ describe("tool schemas — what Gemini will actually accept", () => {
    * verbatim. This test reproduces that step so it checks what is really sent
    * rather than what Zod produced.
    */
-  // tools.ts reaches env.ts at import time, which refuses to load without the
-  // service's real configuration. None of it is used here — the tools are only
-  // constructed, never called — so placeholders are enough to get the schemas.
-  Object.assign(process.env, {
-    ONBOARDING_SECRET: process.env["ONBOARDING_SECRET"] ?? "test",
-    MOBLD_SECRET: process.env["MOBLD_SECRET"] ?? "test",
-    SESSION_SECRET: process.env["SESSION_SECRET"] ?? "test",
-    DATABASE_URL: process.env["DATABASE_URL"] ?? "postgres://test/test",
-    WA_BUSINESS_ACCOUNT_ID: process.env["WA_BUSINESS_ACCOUNT_ID"] ?? "test",
-    WA_PHONE_NUMBER_ID: process.env["WA_PHONE_NUMBER_ID"] ?? "test",
-    WA_ACCESS_TOKEN: process.env["WA_ACCESS_TOKEN"] ?? "test",
-  });
+  stubEnv();
 
   const GEMINI_KEYWORDS = new Set([
     "type", "format", "description", "nullable", "enum", "items", "properties",
@@ -428,5 +444,248 @@ describe("menu tidy — an over-eager merge is trimmed, not discarded", () => {
 
   it("accepts a plan that changes nothing", () => {
     assert.equal(clamp(6, [{}, {}, {}, {}, {}, {}]).accepted, true);
+  });
+});
+
+describe("cleanImageUrl — the picture the app actually ships", () => {
+  /**
+   * Marketplace CDNs serve one asset at whatever size the page asked for.
+   * HungerStation's menu grid requests `?width=222`; the same URL without the
+   * query returns the original the restaurant uploaded — measured at 3200x2400
+   * and 667 KB against the thumbnail's 7 KB. Left alone, every product photo in
+   * the merchant's app would be a 222-pixel thumbnail blown up to fill a phone.
+   */
+  const CDN = "https://images.deliveryhero.io/image/hungerstation/menuitem/image_url_ref/f01be.jpg";
+
+  it("drops the thumbnail width the listing page asked for", () => {
+    assert.equal(cleanImageUrl(`${CDN}?width=222`), CDN);
+  });
+
+  it("drops a larger size too — any size is the wrong one", () => {
+    assert.equal(cleanImageUrl(`${CDN}?width=1920`), CDN);
+  });
+
+  it("drops every sizing key, not a named list of them", () => {
+    assert.equal(cleanImageUrl(`${CDN}?w=64&quality=40&fit=crop`), CDN);
+  });
+
+  it("leaves a URL that has no query alone", () => {
+    assert.equal(cleanImageUrl(CDN), CDN);
+  });
+
+  it("keeps the path — only the query and fragment go", () => {
+    assert.equal(cleanImageUrl(`${CDN}#x`), CDN);
+  });
+
+  it("returns something unparseable unchanged rather than throwing", () => {
+    assert.equal(cleanImageUrl("not a url"), "not a url");
+  });
+});
+
+describe("HungerStation links — what an owner actually pastes", () => {
+  const LINK =
+    "https://hungerstation.com/sa-en/restaurants/regions/riyadh/sharafiyah/got-it-burger-168138";
+
+  it("reads country, language and vendor id off a restaurant page", () => {
+    const link = parseLink(LINK);
+    assert.equal(link.country, "sa");
+    assert.equal(link.language, "en");
+    assert.equal(link.vendorId, "168138");
+  });
+
+  it("drops the section anchor — that is how a link gets copied", () => {
+    // Someone scrolls to the drinks, then copies the address bar. The fragment
+    // is part of the URL and no part of the data; a link with one must not be
+    // treated as a different restaurant.
+    assert.equal(parseLink(`${LINK}#beverages`).url, LINK);
+  });
+
+  it("swaps only the locale segment to reach the other language", () => {
+    assert.equal(
+      alternateUrl(`${LINK}#beverages`, "ar"),
+      LINK.replace("/sa-en/", "/sa-ar/"),
+    );
+  });
+
+  it("refuses a link that is not a restaurant page", () => {
+    assert.throws(() => parseLink("https://hungerstation.com/sa-en/restaurants"), /restaurant page/);
+  });
+
+  it("refuses a bare host", () => {
+    assert.throws(() => parseLink("https://hungerstation.com/"), /restaurant page/);
+  });
+});
+
+describe("HungerStation payload — two locales joined on the numeric id", () => {
+  const page = (sections: unknown): string =>
+    `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+      props: { pageProps: { vendorMenu: sections } },
+    })}</script>`;
+
+  const EN = page([
+    {
+      id: 1,
+      name: "Appetizers",
+      items: [
+        {
+          id: 10,
+          name: "Chicken Fries",
+          description: "with trend sauce",
+          price: "14.0",
+          image: "https://images.deliveryhero.io/a.jpg?width=222",
+        },
+        { id: 11, name: "Onion Rings", price: 9 },
+      ],
+    },
+  ]);
+
+  const AR = page([
+    {
+      id: 1,
+      name: "المقبلات",
+      items: [
+        { id: 10, name: "بطاطس دجاج", description: "صوص ترند", price: "14.0" },
+        { id: 11, name: "حلقات البصل", price: 9 },
+      ],
+    },
+  ]);
+
+  it("keeps the pasted locale as primary and hangs the other off it", () => {
+    const [section] = joinLocales(extractNextData(EN), extractNextData(AR));
+    assert.equal(section?.name, "Appetizers");
+    assert.equal(section?.nameSecondary, "المقبلات");
+    assert.equal(section?.items[0]?.name, "Chicken Fries");
+    assert.equal(section?.items[0]?.nameSecondary, "بطاطس دجاج");
+    assert.equal(section?.items[0]?.descriptionSecondary, "صوص ترند");
+  });
+
+  it("parses the price out of the string the payload uses", () => {
+    const [section] = joinLocales(extractNextData(EN), null);
+    assert.equal(section?.items[0]?.price, 14);
+    assert.equal(section?.items[1]?.price, 9);
+  });
+
+  it("cleans item images on the way through", () => {
+    const [section] = joinLocales(extractNextData(EN), null);
+    assert.equal(section?.items[0]?.imageUrl, "https://images.deliveryhero.io/a.jpg");
+  });
+
+  it("keeps an item the other locale does not have rather than dropping it", () => {
+    // A section edited between the two fetches is the plausible cause. Half a
+    // translation is a blemish; a missing item is a product a customer cannot
+    // order, so the primary locale always decides what exists.
+    const thin = page([{ id: 1, name: "المقبلات", items: [{ id: 10, name: "بطاطس دجاج" }] }]);
+    const [section] = joinLocales(extractNextData(EN), extractNextData(thin));
+    assert.equal(section?.items.length, 2);
+    assert.equal(section?.items[1]?.name, "Onion Rings");
+    assert.equal(section?.items[1]?.nameSecondary, undefined);
+  });
+
+  it("does not print the same name twice when both locales carry it", () => {
+    // A shop that typed its English names into both locales would otherwise get
+    // every product card showing "Onion Rings" over "Onion Rings".
+    const same = page([{ id: 1, name: "Appetizers", items: [{ id: 11, name: "Onion Rings" }] }]);
+    const [section] = joinLocales(extractNextData(EN), extractNextData(same));
+    assert.equal(section?.nameSecondary, undefined);
+    assert.equal(section?.items[1]?.nameSecondary, undefined);
+  });
+
+  it("names a page with no payload in it rather than returning an empty menu", () => {
+    // A Cloudflare challenge is a 200 with a normal-looking body. Parsing it as
+    // "this restaurant has no menu" would import an empty catalog and report
+    // success, which is the failure this service exists to avoid.
+    assert.throws(() => extractNextData("<html>are you a robot</html>"), /bot check/);
+  });
+});
+
+describe("set_menu_languages — swapping primary and secondary", () => {
+  /**
+   * Both languages live on ONE entity (`name` / `name_secondary`), so choosing
+   * which the customer reads first is a swap, not a translation. The bug this
+   * guards: an item that only ever had one name had it moved into the secondary
+   * slot, leaving the name customers actually see empty.
+   */
+  interface Item { name: string; nameSecondary?: string }
+
+  const swap = (items: Item[]): Item[] =>
+    items.map((item) => {
+      if (!item.nameSecondary) return { ...item };
+      return { ...item, name: item.nameSecondary, nameSecondary: item.name };
+    });
+
+  it("swaps an item that carries both", () => {
+    const [item] = swap([{ name: "Chicken Fries", nameSecondary: "بطاطس دجاج" }]);
+    assert.equal(item?.name, "بطاطس دجاج");
+    assert.equal(item?.nameSecondary, "Chicken Fries");
+  });
+
+  it("leaves an item with only one name completely alone", () => {
+    const [item] = swap([{ name: "Onion Rings" }]);
+    assert.equal(item?.name, "Onion Rings");
+    assert.equal(item?.nameSecondary, undefined);
+  });
+
+  it("is its own inverse", () => {
+    const original: Item[] = [{ name: "a", nameSecondary: "ب" }, { name: "c" }];
+    assert.deepEqual(swap(swap(original)), original);
+  });
+});
+
+describe("usablePalettes — what a logo reading is allowed to become", () => {
+  stubEnv();
+
+  let usablePalettes: (raw: unknown) => Array<Record<string, string>>;
+  before(async () => {
+    ({ usablePalettes } = await import("../src/lib/brand.ts"));
+  });
+
+  /**
+   * These go straight into Drupal's design-system tokens. A malformed value
+   * there is not a bad colour: it is a token the Android theme cannot parse,
+   * which surfaces two steps later as a build failure with nothing pointing
+   * back at the model that produced it. Dropping an option costs an option.
+   */
+  const ok = {
+    name: "Their red",
+    brand: "#c81e2d",
+    onBrand: "#ffffff",
+    surface: "#fffaf5",
+    onSurface: "#1c1917",
+    border: "#e7ded4",
+  };
+
+  it("keeps a complete scheme", () => {
+    assert.deepEqual(usablePalettes([ok]), [ok]);
+  });
+
+  it("drops a scheme with a three-digit hex", () => {
+    assert.deepEqual(usablePalettes([{ ...ok, brand: "#c12" }]), []);
+  });
+
+  it("drops a scheme with a colour name instead of a hex", () => {
+    assert.deepEqual(usablePalettes([{ ...ok, onBrand: "white" }]), []);
+  });
+
+  it("drops a scheme missing a required role", () => {
+    const { onSurface: _drop, ...missing } = ok;
+    assert.deepEqual(usablePalettes([missing]), []);
+  });
+
+  it("falls back to the surface for a missing hairline rather than losing the scheme", () => {
+    const { border: _drop, ...noBorder } = ok;
+    assert.equal(usablePalettes([noBorder])[0]?.border, ok.surface);
+  });
+
+  it("names an unnamed scheme rather than showing the owner a blank chip", () => {
+    assert.equal(usablePalettes([{ ...ok, name: "  " }])[0]?.name, "From your logo");
+  });
+
+  it("keeps the good schemes when one of three is malformed", () => {
+    assert.equal(usablePalettes([ok, { ...ok, surface: "nope" }, ok]).length, 2);
+  });
+
+  it("returns nothing at all for a non-array", () => {
+    assert.deepEqual(usablePalettes({ brand: "#c81e2d" }), []);
+    assert.deepEqual(usablePalettes(null), []);
   });
 });

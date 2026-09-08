@@ -48,6 +48,15 @@ export interface BranchInput {
 
 export interface CategoryInput {
   name: string;
+  /**
+   * The second language, on the same entity.
+   *
+   * Mobstep's product entity carries `name`/`name_secondary` and
+   * `short_description`/`short_description_secondary` rather than a translated
+   * copy per locale, so a bilingual catalog is one set of categories and items
+   * with two lines on each — not two catalogs.
+   */
+  name_secondary?: string;
   image?: string;
   items?: unknown[];
 }
