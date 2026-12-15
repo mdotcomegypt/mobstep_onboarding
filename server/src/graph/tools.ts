@@ -1445,15 +1445,15 @@ export function buildTools(ctx: ToolContext) {
   );
 
   const setupLoyalty = tool(
-    async ({ type, pointsPerUnit, cashbackFraction, expiryDays }) => {
+    async ({ type, pointsPerUnit, cashbackPercent, expiryDays }) => {
       const facts = await mutateFacts(ctx.sessionId, () => {});
       const appId = facts.appId ?? ctx.appId;
       if (!appId) throw new Error("The app has not been assembled yet.");
 
       const result = await drupal.setLoyalty(appId, {
         type: type ?? "points",
-        ...(pointsPerUnit === undefined ? {} : { points_factor: pointsPerUnit }),
-        ...(cashbackFraction === undefined ? {} : { cashback_factor: cashbackFraction }),
+        ...(pointsPerUnit === undefined ? {} : { points_per_unit: pointsPerUnit }),
+        ...(cashbackPercent === undefined ? {} : { cashback_percent: cashbackPercent }),
         ...(expiryDays === undefined ? {} : { expiry_days: expiryDays }),
       });
 
@@ -1472,7 +1472,7 @@ export function buildTools(ctx: ToolContext) {
     {
       name: "setup_loyalty",
       description:
-        "Turn on loyalty points and set the earn rate. `pointsPerUnit` is points earned per unit of currency spent; use `cashbackFraction` (e.g. 0.05 for 5%) only for cash back. Only after the app is built.",
+        "Turn on loyalty points and set the earn rate. `pointsPerUnit` is points earned per unit of currency spent (0.1 = 1 point per 10 spent); for cash back use `cashbackPercent` (5 for 5%), which must be 100 divided by a whole number (1, 2, 2.5, 4, 5, 10…). Only after the app is built.",
       // `.positive()` is deliberately not used anywhere in these schemas: Zod
       // emits it as `exclusiveMinimum`, which Gemini's function-declaration
       // schema does not have a field for, and it rejects the WHOLE request with
@@ -1481,7 +1481,7 @@ export function buildTools(ctx: ToolContext) {
       schema: z.object({
         type: z.enum(["points", "item_points", "cashback"]).optional(),
         pointsPerUnit: z.number().min(0.0001).optional(),
-        cashbackFraction: z.number().min(0.0001).max(0.5).optional(),
+        cashbackPercent: z.number().min(1).max(50).optional(),
         expiryDays: z.number().int().min(1).optional(),
       }),
     },
