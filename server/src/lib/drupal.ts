@@ -364,12 +364,20 @@ export const drupal = {
     appId: number,
     loyalty: {
       type?: "points" | "item_points" | "cashback";
-      points_factor?: number;
-      cashback_factor?: number;
+      points_per_unit?: number;
+      cashback_percent?: number;
       expiry_days?: number;
     },
   ) =>
-    call<{ loyalty_id: number; type: string; features: string[]; added: string[] }>(
+    call<{
+      loyalty_id: number;
+      type: string;
+      points_factor: number;
+      cashback_factor: number;
+      cashback_percent: number | null;
+      features: string[];
+      added: string[];
+    }>(
       "POST",
       `/api/v3.0/onboarding/app/${appId}/loyalty`,
       loyalty,
